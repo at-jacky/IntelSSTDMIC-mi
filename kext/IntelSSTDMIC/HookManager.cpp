@@ -1,5 +1,6 @@
 #include "HookManager.hpp"
 #include "DspAudioEngineManager.hpp"
+#include "IntelSSTDMIC.hpp"
 #include <Headers/kern_patcher.hpp>
 #include <IOKit/IOLib.h>
 #include <IOKit/audio/IOAudioStream.h>
@@ -67,6 +68,7 @@ bool HookManager::install(KernelPatcher &patcher, size_t kextId,
 
     if (!convertOk) {
         if (currentManager) currentManager->setNativeOps(&ops);
+        if (auto *inst = IntelSSTDMIC::instance()) inst->stateChanged();
         return false;
     }
 
@@ -86,6 +88,7 @@ bool HookManager::install(KernelPatcher &patcher, size_t kextId,
     routeLifecycle(kFormatChangeSymbol, formatChangeHook, ops.performFormatChange, 1u << 4);
 
     if (currentManager) currentManager->setNativeOps(&ops);
+    if (auto *inst = IntelSSTDMIC::instance()) inst->stateChanged();
     return true;
 }
 

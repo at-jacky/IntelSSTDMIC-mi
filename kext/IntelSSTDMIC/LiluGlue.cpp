@@ -30,6 +30,7 @@ static KernelPatcher::KextInfo appleHDAInfo {
 };
 
 static void appleHDALoaded(void *, KernelPatcher &patcher, size_t id, mach_vm_address_t address, size_t size) {
+    if (id != appleHDAInfo.loadIndex) return;
     HookManager::status().kextCb++;
     HookManager::install(patcher, id, address, size);
 }
