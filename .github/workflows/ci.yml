@@ -1,0 +1,44 @@
+name: Build IntelSSTDMIC
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build IntelSSTDMIC.kext
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: acidanthera/MacKernelSDK
+          ref: 05094e5e88cec7caedbfb35e8449ed0db94bf95b
+          path: MacKernelSDK
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: acidanthera/Lilu
+          ref: 1.7.2
+          path: build_deps/Lilu
+          persist-credentials: false
+      - name: Prepare Lilu development files
+        shell: bash
+        run: |
+          mkdir -p Lilu.kext/Contents/Resources
+          ln -s "$GITHUB_WORKSPACE/build_deps/Lilu/Lilu/Headers" Lilu.kext/Contents/Resources/Headers
+          ln -s "$GITHUB_WORKSPACE/build_deps/Lilu/Lilu/Library" Lilu.kext/Contents/Resources/Library
+      - name: Build kext
+        working-directory: kext
+        run: |
+          make SDK="$GITHUB_WORKSPACE/MacKernelSDK" LILU="$GITHUB_WORKSPACE/Lilu.kext/Contents/Resources"
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: IntelSSTDMIC-kext
+          path: kext/build/IntelSSTDMIC.kext.zip
+          if-no-files-found: error
