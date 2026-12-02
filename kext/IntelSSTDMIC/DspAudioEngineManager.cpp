@@ -218,6 +218,8 @@ DspAudioEngineManager::Status DspAudioEngineManager::status() const {
         s.frames = result.engine->frames();
         s.imicTag = result.engine->imicTag();
         s.imicStreams = result.engine->imicStreams();
+        s.warmCleanups = result.engine->warmCleanups();
+        s.warmCleanupMask = result.engine->warmCleanupMask();
         s.layoutId = result.engine->layout().id;
         s.hooks = result.engine->hookStats();
     } else {

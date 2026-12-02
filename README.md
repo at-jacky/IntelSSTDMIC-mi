@@ -38,6 +38,9 @@ the DSP bring-up work.
   `HdaAudioEngine`, logs the error and the system keeps using AppleHDA's normal logic.
 - **Static hooks only**: all Lilu routes are static functions with AppleHDA's ABI; they pass
   AppleHDA's own object explicitly as `self`.
+- **Warm-reboot cleanup**: firmware boot detects DSP state left behind by an abnormal reboot and
+  clears stale IPC bits, DSP-owned HDA streams and core power before loading firmware. Native
+  AppleHDA streams are untouched.
 - **Only the internal microphone** is intercepted. Headset mic, line-in, HDMI and all output
   engines always take the native path.
 - **Lock-free sample path**: `active` + `inFlight` gate fills without a mutex. Lifecycle hooks are

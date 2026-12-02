@@ -77,6 +77,8 @@ public:
     virtual uint64_t frames() const = 0;
     virtual uint32_t imicTag() const = 0;
     virtual uint32_t imicStreams() const = 0;
+    virtual uint32_t warmCleanups() const = 0;
+    virtual uint32_t warmCleanupMask() const = 0;
     virtual DspHookStats hookStats() const = 0;
 
     // Executed by the manager's event loop, never on the AppleHDA thread.

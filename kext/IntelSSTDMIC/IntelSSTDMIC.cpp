@@ -395,6 +395,8 @@ void IntelSSTDMIC::publish() {
     setProperty("LastError", st.lastError ? st.lastError : "");
     setProperty("ImicTag", st.imicTag, 32);
     setProperty("ImicStreams", st.imicStreams, 32);
+    setProperty("WarmCleanups", st.warmCleanups, 32);
+    setProperty("WarmCleanupMask", st.warmCleanupMask, 32);
     setProperty("HookFills", st.fills, 64);
     setProperty("HookFrames", st.frames, 64);
     setProperty("HookCalls", st.hooks.calls, 32);

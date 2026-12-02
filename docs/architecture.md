@@ -260,6 +260,13 @@ Firmware boot is single-flight (`dspBootState`): `initHardware` and the first st
 boot, competing callers wait instead of touching the loader stream, and `bootFirmware()` refuses to
 reset a core while `active`/streaming.
 
+Before choosing a firmware loader stream, boot detects warm-reboot residue (`ROM_STATUS` still
+reporting firmware entered, stale IPC DONE/BUSY bits, powered DSP core, or HDA streams still marked
+DSP-owned in `PPCTL.PROCEN`). Those states are cleaned before the ROM IPC: stale IPC bits are
+acknowledged, DSP-owned streams are stopped/reset, and the core is powered down. AppleHDA streams
+with `PROCEN` clear are never touched. The cleanup is observable through `WarmCleanups` /
+`WarmCleanupMask` in ioreg.
+
 The service joins AppleHDA's PM tree. Only a real system sleep sets `systemSleeping` and calls
 `Manager::onPowerLostSync()`, which stops the session and powers the core down. Device-level power
 transitions while the system is awake only hold power and never re-run DSP init or start. On wake

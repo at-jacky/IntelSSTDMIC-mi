@@ -23,6 +23,11 @@ constexpr uint32_t XMAN_MAGIC = 0x6e614d58;
 constexpr uint32_t VS_D0I3C = 0x104A, D0I3C_I3 = 1u << 2;
 constexpr uint32_t SPB_SPBFCCTL = 0x04, SPB_SPIB_BASE = 0x08, SPB_SPIB_STRIDE = 0x08;
 constexpr uint32_t PAGES = 0x10000 / 4096;
+constexpr uint32_t kWarmCorePowered = 1u << 0;
+constexpr uint32_t kWarmRomRunning  = 1u << 1;
+constexpr uint32_t kWarmStaleIpc    = 1u << 2;
+constexpr uint32_t kWarmStaleStream = 1u << 3;
+constexpr uint32_t kMaxDspStreams   = 30;   // PP_PPCTL.PROCEN is [29:0]
 // HDA SD_FMT: BASE 48 kHz, BITS = 100 (32-bit container), CHAN = channels - 1
 constexpr uint16_t FMT_48K_32BIT = 0x0040;
 // Captured SOF pipelines (linux/extract-ipc.py). Same topology (pipeline 10); the 2 ch one differs in
@@ -576,6 +581,107 @@ void IntelDspAudioEngine::powerDownSession(const char *why) {
 
 // ---- firmware / pipeline ------------------------------------------------------------------
 
+uint32_t IntelDspAudioEngine::dspStreamCount() const {
+    uint64_t n = (uint64_t)numInputStreams + numOutputStreams + numBidirStreams;
+    return n > kMaxDspStreams ? kMaxDspStreams : (uint32_t)n;
+}
+
+uint32_t IntelDspAudioEngine::detectWarmRebootResidue(uint32_t adspcs) {
+    uint32_t mask = 0;
+    if (adspcs & CPA(CORE0))
+        mask |= kWarmCorePowered;
+
+    uint32_t fsr = d32(DSP::ROM_STATUS);
+    if (fsr != 0xFFFFFFFFu && (fsr & FSR_MASK) && (fsr & FSR_MASK) != FSR_INIT_DONE)
+        mask |= kWarmRomRunning;   // typically FSR_FW_ENTERED (0x5) left by the previous boot
+
+    uint32_t ida = d32(DSP::HIPCIDA);
+    uint32_t tdr = d32(DSP::HIPCTDR);
+    uint32_t tda = d32(DSP::HIPCTDA);
+    if ((ida != 0xFFFFFFFFu && (ida & DSP::IPC_DONE)) ||
+        (tdr != 0xFFFFFFFFu && (tdr & DSP::IPC_BUSY)) ||
+        (tda != 0xFFFFFFFFu && (tda & DSP::IPC_DONE)))
+        mask |= kWarmStaleIpc;
+
+    uint32_t ppctl = ppOffset() ? r32(ppOffset() + HDA::PP_PPCTL) : 0;
+    if (ppctl != 0xFFFFFFFFu) {
+        for (uint32_t i = 0, n = dspStreamCount(); i < n; i++) {
+            if (ppctl & (1u << i)) {
+                mask |= kWarmStaleStream;
+                break;
+            }
+        }
+    }
+    return mask;
+}
+
+void IntelDspAudioEngine::clearStaleIpc() {
+    uint32_t ida = d32(DSP::HIPCIDA);
+    if (ida != 0xFFFFFFFFu && (ida & DSP::IPC_DONE))
+        dw32(DSP::HIPCIDA, ida | DSP::IPC_DONE);
+    uint32_t tdr = d32(DSP::HIPCTDR);
+    if (tdr != 0xFFFFFFFFu && (tdr & DSP::IPC_BUSY))
+        dw32(DSP::HIPCTDR, tdr | DSP::IPC_BUSY);
+    uint32_t tda = d32(DSP::HIPCTDA);
+    if (tda != 0xFFFFFFFFu && (tda & DSP::IPC_DONE))
+        dw32(DSP::HIPCTDA, tda | DSP::IPC_DONE);
+    IODelay(100);
+}
+
+uint32_t IntelDspAudioEngine::releaseStaleDspStreams() {
+    if (!ppOffset()) return 0;
+    uint32_t reg = ppOffset() + HDA::PP_PPCTL;
+    uint32_t ppctl = r32(reg);
+    if (ppctl == 0xFFFFFFFFu) return 0;
+
+    uint32_t cleared = 0;
+    for (uint32_t i = 0, n = dspStreamCount(); i < n; i++) {
+        uint32_t bit = 1u << i;
+        if (!(ppctl & bit)) continue;
+        uint32_t sd = sdOffset(i);
+
+        // Only streams still marked as DSP-owned are touched. AppleHDA's own streams keep
+        // PPCTL.PROCEN clear, so playback/capture from the native driver is not disturbed.
+        streamStopReset(sd);
+        w32(sd + HDA::SD_BDPL, 0);
+        w32(sd + HDA::SD_BDPU, 0);
+        w32(sd, r32(sd) & ~SD_TAG_MASK);
+        if (spbCapOffset) {
+            w32(spbCapOffset + SPB_SPIB_BASE + SPB_SPIB_STRIDE * i, 0);
+            w32(spbCapOffset + SPB_SPBFCCTL, r32(spbCapOffset + SPB_SPBFCCTL) & ~bit);
+        }
+        ppctl &= ~bit;
+        cleared |= bit;
+    }
+    if (cleared) {
+        w32(reg, ppctl);
+        IODelay(100);
+    }
+    return cleared;
+}
+
+void IntelDspAudioEngine::quiesceWarmRebootResidue(uint32_t markers, uint32_t adspcs) {
+    uint32_t fsr = d32(DSP::ROM_STATUS);
+    uint32_t idr = d32(DSP::HIPCIDR);
+    uint32_t ida = d32(DSP::HIPCIDA);
+    uint32_t tdr = d32(DSP::HIPCTDR);
+    uint32_t tda = d32(DSP::HIPCTDA);
+    uint32_t ppctl = ppOffset() ? r32(ppOffset() + HDA::PP_PPCTL) : 0;
+    log("warm reboot residue mask=0x%x ADSPCS=0x%08x ROM=0x%08x IPC=0x%08x/0x%08x/0x%08x/0x%08x PPCTL=0x%08x",
+        markers, adspcs, fsr, idr, ida, tdr, tda, ppctl);
+
+    warmCleanupCount++;
+    warmCleanupMaskValue = markers;
+
+    // Clock gating is already disabled by the caller, so the core reset takes effect.
+    if (markers & kWarmCorePowered)
+        corePowerDownInternal();
+    clearStaleIpc();
+    uint32_t clearedStreams = releaseStaleDspStreams();
+    if (clearedStreams)
+        log("cleared stale DSP stream claims mask=0x%x", clearedStreams);
+}
+
 bool IntelDspAudioEngine::bootFirmware() {
     if (bootDone && isAlive()) return true;
     if (!probe() || !ensureDspMapped()) return fail("controller not ready");
@@ -583,13 +689,11 @@ bool IntelDspAudioEngine::bootFirmware() {
 
     uint32_t adspcs = d32(DSP::ADSPCS);
     if (adspcs == 0xFFFFFFFF) return fail("ADSPCS unreadable", adspcs);
-    if (adspcs & CPA(CORE0)) {
-        // Never reset a core that is serving an active session. A stray PM-driven re-init used to
-        // power down the DSP underneath the first recording and corrupt it.
-        if (active || sessionState == 2 || sessionState == 3)
-            return fail("reset while streaming", sessionState);
-        corePowerDownInternal();
-    }
+    uint32_t warm = detectWarmRebootResidue(adspcs);
+    // Never reset a core that is serving an active session. A stray PM-driven re-init used to
+    // power down the DSP underneath the first recording and corrupt it.
+    if (active || sessionState == 2 || sessionState == 3)
+        return fail("reset while streaming", sessionState);
 
     uint32_t fwSize = 0;
     const uint8_t *fw = firmwareImage(fwSize);
@@ -599,19 +703,6 @@ bool IntelDspAudioEngine::bootFirmware() {
     if (skip >= fwSize) return fail("bad firmware manifest", (uint32_t)skip);
     size_t fwBytes = fwSize - skip;
 
-    // Prefer the highest spare output stream, as AppleHDA normally starts from output 0.
-    uint32_t outIdx = numOutputStreams ? numOutputStreams - 1 : 0;
-    for (uint32_t i = numOutputStreams; i-- > 0;) {
-        if (!(r32(sdOffset(numInputStreams + i)) & HDA::SD_CTL_RUN)) { outIdx = i; break; }
-    }
-    uint32_t idx = numInputStreams + outIdx, tag = outIdx + 1;
-    if ((r32(sdOffset(idx)) & HDA::SD_CTL_RUN) && !(r32(ppOffset() + HDA::PP_PPCTL) & (1u << idx)))
-        return fail("no spare output stream", idx);
-
-    if (!clBuf.alloc(device(), fwBytes) || !bdlBuf.alloc(device(), 4096))
-        return fail("DMA alloc");
-    memcpy(clBuf.virt, fw + skip, fwBytes);
-
     uint16_t cmd = device()->configRead16(kIOPCIConfigCommand);
     bool forcedBme = false;
     if (!(cmd & kIOPCICommandBusMaster)) {
@@ -620,8 +711,38 @@ bool IntelDspAudioEngine::bootFirmware() {
     }
     uint8_t d0i3 = r8(VS_D0I3C);
     if (d0i3 & D0I3C_I3) w8(VS_D0I3C, d0i3 & ~D0I3C_I3);
-    setNoSnoop(true);
     gating(false);
+    auto restoreBootEnv = [&]() {
+        if (!active && sessionState != 2 && sessionState != 3) {
+            corePowerDownInternal();
+            gating(true);
+        }
+        if (forcedBme) device()->setBusMasterEnable(false);
+        if (d0i3 & D0I3C_I3) w8(VS_D0I3C, d0i3);
+    };
+
+    // Clean before choosing the loader stream: a warm reboot can leave PPCTL.PROCEN bits and
+    // ROM/IPC state from the previous DSP pipeline, which would otherwise look like a spare
+    // stream conflict or make the ROM boot read stale FSR/FW_READY values.
+    if (warm) quiesceWarmRebootResidue(warm, adspcs);
+    setNoSnoop(true);
+
+    // Prefer the highest spare output stream, as AppleHDA normally starts from output 0.
+    uint32_t outIdx = numOutputStreams ? numOutputStreams - 1 : 0;
+    for (uint32_t i = numOutputStreams; i-- > 0;) {
+        if (!(r32(sdOffset(numInputStreams + i)) & HDA::SD_CTL_RUN)) { outIdx = i; break; }
+    }
+    uint32_t idx = numInputStreams + outIdx, tag = outIdx + 1;
+    if ((r32(sdOffset(idx)) & HDA::SD_CTL_RUN) && !(r32(ppOffset() + HDA::PP_PPCTL) & (1u << idx))) {
+        restoreBootEnv();
+        return fail("no spare output stream", idx);
+    }
+
+    if (!clBuf.alloc(device(), fwBytes) || !bdlBuf.alloc(device(), 4096)) {
+        restoreBootEnv();
+        return fail("DMA alloc");
+    }
+    memcpy(clBuf.virt, fw + skip, fwBytes);
 
     bool ok = false;
     uint32_t v = 0;
@@ -665,12 +786,7 @@ bool IntelDspAudioEngine::bootFirmware() {
         snprintf(errorText, sizeof(errorText), "OK FW_READY");
         log("firmware running (FW_READY)");
     } else {
-        if (!active && sessionState != 2 && sessionState != 3) {
-            corePowerDownInternal();
-            gating(true);
-        }
-        if (forcedBme) device()->setBusMasterEnable(false);
-        if (d0i3 & D0I3C_I3) w8(VS_D0I3C, d0i3);
+        restoreBootEnv();
     }
     return ok;
 }

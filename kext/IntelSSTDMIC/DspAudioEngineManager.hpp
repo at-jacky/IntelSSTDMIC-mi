@@ -41,6 +41,8 @@ public:
         uint64_t frames {0};
         uint32_t imicTag {0};
         uint32_t imicStreams {0};
+        uint32_t warmCleanups {0};
+        uint32_t warmCleanupMask {0};
         uint32_t layoutId {0};
         DspHookStats hooks {};
         uint32_t eventsPosted {0};

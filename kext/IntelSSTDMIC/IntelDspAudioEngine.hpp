@@ -36,6 +36,8 @@ public:
     uint64_t frames() const override { return frameCount; }
     uint32_t imicTag() const override { return imicTagValue; }
     uint32_t imicStreams() const override { return imicStreamCount; }
+    uint32_t warmCleanups() const override { return warmCleanupCount; }
+    uint32_t warmCleanupMask() const override { return warmCleanupMaskValue; }
     DspHookStats hookStats() const override;
     bool tryFillInput(IOService *self, const void *sampleBuf, void *destBuf,
                       UInt32 firstFrame, UInt32 numFrames,
@@ -80,6 +82,11 @@ protected:
 
     // DSP boot / pipeline.
     bool bootFirmware();
+    uint32_t dspStreamCount() const;
+    uint32_t detectWarmRebootResidue(uint32_t adspcs);
+    void quiesceWarmRebootResidue(uint32_t markers, uint32_t adspcs);
+    void clearStaleIpc();
+    uint32_t releaseStaleDspStreams();
     bool startStream();
     void stopStream();
     bool ensureBuffers();
@@ -145,4 +152,5 @@ protected:
     volatile uint32_t hookActive {0}, hookInactive {0}, hookFillOk {0}, hookFillFail {0};
     volatile uint32_t fillFailMask {0};
     uint32_t loggedFailMask {0};
+    uint32_t warmCleanupCount {0}, warmCleanupMaskValue {0};
 };

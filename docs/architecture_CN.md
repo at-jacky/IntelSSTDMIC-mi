@@ -254,6 +254,12 @@ fill 路径不加锁、不分配、不写日志。teardown 先 `active=false`，
 固件启动是单飞的（`dspBootState`）：`initHardware` 和首次 start 共用同一次 boot，竞争调用会
 等待而不是自行操作 loader stream；`bootFirmware()` 在 `active`/streaming 时拒绝复位 core。
 
+在选择 firmware loader stream 之前，boot 会检测 warm reboot 残留：`ROM_STATUS` 仍显示 firmware
+已运行、IPC DONE/BUSY 残留、DSP core 仍供电，或 HDA stream 在 `PPCTL.PROCEN` 中仍标记为 DSP
+占用。检测到后在 ROM IPC 之前清理：确认残留 IPC 位、停止/复位 DSP 占用的 stream、给 core 下电。
+`PROCEN` 为 0 的 AppleHDA 原生 stream 不会被触碰。清理次数和最近一次 mask 会出现在 ioreg 的
+`WarmCleanups` / `WarmCleanupMask`。
+
 Service 加入 AppleHDA 的 PM 树。只有真正的系统睡眠才设置 `systemSleeping` 并同步调用
 `Manager::onPowerLostSync()`，停止会话并给 core 下电。系统清醒时的设备级电源切换只维持供电，
 绝不重新执行 DSP 初始化或会话启动。唤醒时 `setPowerState(1)` 调用 `onPowerRestored()`，仅使
